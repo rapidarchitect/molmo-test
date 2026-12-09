@@ -55,30 +55,27 @@ class MlxMolmoClient:
 
         model, processor = _load_mlx(self.model_id)
         video = str(video_path.resolve())
-        user_text = (
-            f"{SYSTEM_INSTRUCTION}\n"
-            f"User request: {prompt}\n"
-            "List matching moments in this clip with timestamps relative to this clip."
-        )
-        # mlx-vlm requires video= on apply_chat_template to insert placeholders.
-        # num_videos is ignored and leaves a text-only prompt (then generate fails).
-        chat_prompt = apply_chat_template(
-            processor,
-            model.config,
-            user_text,
-            video=video,
-            fps=self.fps,
-        )
-        result = generate(
-            model,
-            processor,
-            chat_prompt,
-            video=video,
-            fps=self.fps,
-            max_tokens=1024,
-            temperature=0.0,
-            verbose=False,
-        )
+        # `prompt` is already enhanced by the worker; keep a short JSON reminder.
+        user_text = f"{prompt}\n\n{SYSTEM_INSTRUCTION}"
+        # Serialize Metal inference; parallel workers may prep but only one generates.
+        with _lock:
+            chat_prompt = apply_chat_template(
+                processor,
+                model.config,
+                user_text,
+                video=video,
+                fps=self.fps,
+            )
+            result = generate(
+                model,
+                processor,
+                chat_prompt,
+                video=video,
+                fps=self.fps,
+                max_tokens=1024,
+                temperature=0.0,
+                verbose=False,
+            )
         content = getattr(result, "text", None) or str(result)
         return parse_highlights_response(
             content,

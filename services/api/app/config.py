@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     max_duration_sec: float = 3600.0
     chunk_sec: float = 180.0
     chunk_overlap_sec: float = 10.0
+    # Parallelism
+    slice_workers: int = 4
+    analyze_workers: int = 2
+    yt_concurrent_fragments: int = 8
+    yt_max_height: int = 720
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     api_host: str = "0.0.0.0"
     api_port: int = 8080

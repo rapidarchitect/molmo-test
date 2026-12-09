@@ -4,6 +4,7 @@ import logging
 import os
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from app.config import settings
@@ -18,6 +19,7 @@ from app.media import (
 from app.merge import merge_highlights
 from app.models import Highlight, JobStatus
 from app.molmo import FakeMolmoClient, MolmoClient, OpenAIMolmoClient
+from app.prompt_enhance import enhance_prompt
 from app.store import JobStore, store
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,29 @@ def _ensure_fake_video(job_id: str) -> Path:
     return path
 
 
+def _analyze_one(
+    client: MolmoClient,
+    chunk_path: Path,
+    enhanced_prompt: str,
+    index: int,
+    chunk_start: float,
+) -> tuple[int, list[Highlight] | None, Exception | None]:
+    last_error: Exception | None = None
+    for _attempt in range(2):
+        try:
+            highlights = client.analyze_chunk(
+                chunk_path,
+                enhanced_prompt,
+                chunk_index=index,
+                chunk_start=chunk_start,
+            )
+            return index, highlights, None
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            logger.warning("Chunk %s attempt failed: %s", index, exc)
+    return index, None, last_error
+
+
 class AnalysisWorker:
     def __init__(self, job_store: JobStore | None = None, client: MolmoClient | None = None) -> None:
         self.store = job_store or store
@@ -110,6 +135,8 @@ class AnalysisWorker:
         if job is None:
             raise KeyError(job_id)
 
+        enhanced = enhance_prompt(job.prompt)
+
         # Ingest
         fake_mode = os.getenv("MOLMO_FAKE", "").lower() in {"1", "true", "yes"}
         if fake_mode:
@@ -127,7 +154,7 @@ class AnalysisWorker:
                 job_id,
                 status=JobStatus.downloading,
                 percent=5,
-                message="Downloading YouTube video",
+                message="Downloading YouTube video (concurrent fragments)",
             )
             assert job.youtubeUrl
             video_path = download_youtube(job.youtubeUrl, job_id)
@@ -151,8 +178,13 @@ class AnalysisWorker:
             )
         self.store.patch(job_id, durationSec=duration, percent=20, message="Slicing video")
 
-        # Slice
-        self.store.patch(job_id, status=JobStatus.slicing, percent=25, message="Creating chunks")
+        # Slice (parallel ffmpeg)
+        self.store.patch(
+            job_id,
+            status=JobStatus.slicing,
+            percent=25,
+            message=f"Creating chunks ({settings.slice_workers} workers)",
+        )
         chunk_files = slice_video(video_path, job_id, duration)
         chunk_total = len(chunk_files)
         self.store.patch(
@@ -166,33 +198,41 @@ class AnalysisWorker:
 
         collected: list[Highlight] = []
         failed_chunks = 0
-        for index, (chunk_start, chunk_path) in enumerate(chunk_files):
-            self.store.patch(
-                job_id,
-                chunk_index=index + 1,
-                chunk_total=chunk_total,
-                percent=30 + (60 * (index / max(chunk_total, 1))),
-                message=f"Analyzing chunk {index + 1}/{chunk_total}",
-            )
-            highlights: list[Highlight] | None = None
-            last_error: Exception | None = None
-            for _attempt in range(2):
-                try:
-                    highlights = self.client.analyze_chunk(
-                        chunk_path,
-                        job.prompt,
-                        chunk_index=index,
-                        chunk_start=chunk_start,
-                    )
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_error = exc
-                    logger.warning("Chunk %s attempt failed: %s", index, exc)
-            if highlights is None:
-                failed_chunks += 1
-                logger.error("Chunk %s failed after retry: %s", index, last_error)
-                continue
-            collected.extend(highlights)
+        done = 0
+        workers = max(1, int(settings.analyze_workers))
+        # MLX Metal inference is effectively serialized by the model lock; keep workers
+        # for overlapping I/O/prep. Cap default pressure on memory.
+        backend = (os.getenv("MOLMO_BACKEND") or settings.molmo_backend).lower()
+        if backend == "mlx":
+            workers = min(workers, 2)
+
+        with ThreadPoolExecutor(max_workers=min(workers, max(chunk_total, 1))) as pool:
+            futures = [
+                pool.submit(
+                    _analyze_one,
+                    self.client,
+                    chunk_path,
+                    enhanced,
+                    index,
+                    chunk_start,
+                )
+                for index, (chunk_start, chunk_path) in enumerate(chunk_files)
+            ]
+            for future in as_completed(futures):
+                index, highlights, last_error = future.result()
+                done += 1
+                self.store.patch(
+                    job_id,
+                    chunk_index=done,
+                    chunk_total=chunk_total,
+                    percent=30 + (60 * (done / max(chunk_total, 1))),
+                    message=f"Analyzing chunk {done}/{chunk_total}",
+                )
+                if highlights is None:
+                    failed_chunks += 1
+                    logger.error("Chunk %s failed after retry: %s", index, last_error)
+                    continue
+                collected.extend(highlights)
 
         if chunk_total and failed_chunks / chunk_total > 0.5:
             raise MediaError(

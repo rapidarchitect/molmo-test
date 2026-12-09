@@ -13,17 +13,9 @@ from app.config import settings
 from app.models import Highlight
 
 
-SYSTEM_INSTRUCTION = """You analyze video clips and return ONLY valid JSON (no markdown).
-Return an object with key "highlights": an array of events matching the user request.
-Each highlight must have:
-- title: short label
-- summary: one sentence
-- start_sec: number of seconds from the START of THIS clip
-- end_sec: optional end seconds from the START of THIS clip
-- confidence: optional 0-1 number
-
-If nothing matches, return {"highlights": []}.
-Times must be inside the clip duration.
+SYSTEM_INSTRUCTION = """Return ONLY valid JSON (no markdown) as:
+{"highlights":[{"title":"...","summary":"...","start_sec":0,"end_sec":null,"confidence":0.8}]}
+start_sec is seconds from the START of THIS clip. Prefer listing every matching visible moment.
 """
 
 

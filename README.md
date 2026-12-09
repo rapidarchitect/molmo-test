@@ -63,9 +63,21 @@ pip install -e ".[dev]"
 MOLMO_FAKE=1 pytest -q
 ```
 
+## Performance knobs
+
+| Env | Default | Purpose |
+| --- | --- | --- |
+| `SLICE_WORKERS` | 4 | Parallel ffmpeg chunk cuts |
+| `ANALYZE_WORKERS` | 2 | Parallel chunk analysis (MLX still serializes GPU generate) |
+| `YT_CONCURRENT_FRAGMENTS` | 8 | Parallel YouTube fragment download |
+| `YT_MAX_HEIGHT` | 720 | Cap download resolution for speed |
+
+User prompts are automatically expanded into a stronger Molmo instruction before analysis.
+
 ## Limits (v1)
 
 - Max duration ~60 minutes (chunked ~3 minutes)
 - Local single-user; no auth
 - Structured JSON highlights (not grounding overlays)
 - MLX path defaults to Molmo3-4B 4-bit (Mac-friendly); 8B MLX is optional
+
