@@ -1,0 +1,1 @@
+"""Molmo video highlights API."""
