@@ -15,6 +15,9 @@ _model = None
 _processor = None
 _loaded_id: str | None = None
 
+# Molmo samples video around 2 fps; keep mlx-vlm sampling aligned.
+DEFAULT_FPS = 2.0
+
 
 def _load_mlx(model_id: str):
     global _model, _processor, _loaded_id
@@ -36,8 +39,9 @@ def _load_mlx(model_id: str):
 class MlxMolmoClient:
     """In-process Molmo3 inference via mlx-vlm on Apple Silicon."""
 
-    def __init__(self, model_id: str | None = None) -> None:
+    def __init__(self, model_id: str | None = None, fps: float = DEFAULT_FPS) -> None:
         self.model_id = model_id or settings.mlx_model_id
+        self.fps = fps
 
     def analyze_chunk(
         self,
@@ -50,33 +54,27 @@ class MlxMolmoClient:
         from mlx_vlm.prompt_utils import apply_chat_template  # type: ignore
 
         model, processor = _load_mlx(self.model_id)
+        video = str(video_path.resolve())
         user_text = (
             f"{SYSTEM_INSTRUCTION}\n"
             f"User request: {prompt}\n"
             "List matching moments in this clip with timestamps relative to this clip."
         )
-        # Molmo3 video path uses the shared video loader (--video / video=).
-        try:
-            chat_prompt = apply_chat_template(
-                processor,
-                model.config,
-                user_text,
-                num_videos=1,
-            )
-        except TypeError:
-            # Older prompt_utils may only accept num_images; video still passed to generate.
-            chat_prompt = apply_chat_template(
-                processor,
-                model.config,
-                user_text,
-                num_images=0,
-            )
-
+        # mlx-vlm requires video= on apply_chat_template to insert placeholders.
+        # num_videos is ignored and leaves a text-only prompt (then generate fails).
+        chat_prompt = apply_chat_template(
+            processor,
+            model.config,
+            user_text,
+            video=video,
+            fps=self.fps,
+        )
         result = generate(
             model,
             processor,
             chat_prompt,
-            video=str(video_path.resolve()),
+            video=video,
+            fps=self.fps,
             max_tokens=1024,
             temperature=0.0,
             verbose=False,
