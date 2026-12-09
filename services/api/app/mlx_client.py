@@ -7,6 +7,7 @@ from pathlib import Path
 from app.config import settings
 from app.models import Highlight
 from app.molmo import SYSTEM_INSTRUCTION, parse_highlights_response
+from app.prompt_enhance import enhance_prompt, fallback_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +16,6 @@ _model = None
 _processor = None
 _loaded_id: str | None = None
 
-# Molmo samples video around 2 fps; keep mlx-vlm sampling aligned.
 DEFAULT_FPS = 2.0
 
 
@@ -50,14 +50,49 @@ class MlxMolmoClient:
         chunk_index: int,
         chunk_start: float,
     ) -> list[Highlight]:
+        # Worker may pass raw user prompt; enhance here for natural timed lists.
+        primary = enhance_prompt(prompt) if "Watch this video clip" not in prompt else prompt
+        highlights = self._run_once(
+            video_path,
+            primary,
+            chunk_index=chunk_index,
+            chunk_start=chunk_start,
+            temperature=0.2,
+        )
+        if highlights:
+            return highlights
+
+        logger.info("Chunk %s empty on primary pass; trying fallback prompt", chunk_index)
+        user = prompt
+        if "viewer asked:" in prompt.lower():
+            # already enhanced; recover original line if present
+            for line in prompt.splitlines():
+                if line.lower().startswith("the viewer asked:"):
+                    user = line.split(":", 1)[-1].strip()
+                    break
+        return self._run_once(
+            video_path,
+            fallback_prompt(user),
+            chunk_index=chunk_index,
+            chunk_start=chunk_start,
+            temperature=0.4,
+        )
+
+    def _run_once(
+        self,
+        video_path: Path,
+        prompt_text: str,
+        *,
+        chunk_index: int,
+        chunk_start: float,
+        temperature: float,
+    ) -> list[Highlight]:
         from mlx_vlm import generate  # type: ignore
         from mlx_vlm.prompt_utils import apply_chat_template  # type: ignore
 
         model, processor = _load_mlx(self.model_id)
         video = str(video_path.resolve())
-        # `prompt` is already enhanced by the worker; keep a short JSON reminder.
-        user_text = f"{prompt}\n\n{SYSTEM_INSTRUCTION}"
-        # Serialize Metal inference; parallel workers may prep but only one generates.
+        user_text = f"{prompt_text}\n\n{SYSTEM_INSTRUCTION}"
         with _lock:
             chat_prompt = apply_chat_template(
                 processor,
@@ -66,17 +101,35 @@ class MlxMolmoClient:
                 video=video,
                 fps=self.fps,
             )
-            result = generate(
-                model,
-                processor,
-                chat_prompt,
-                video=video,
-                fps=self.fps,
-                max_tokens=1024,
-                temperature=0.0,
-                verbose=False,
-            )
+            # Fresh cache per multimodal prompt (Molmo3 requirement).
+            cache = None
+            try:
+                cache = model.make_cache()
+            except Exception:  # noqa: BLE001
+                cache = None
+            gen_kwargs = {
+                "video": video,
+                "fps": self.fps,
+                "max_tokens": 768,
+                "temperature": temperature,
+                "verbose": False,
+            }
+            if cache is not None:
+                gen_kwargs["prompt_cache"] = cache
+            result = generate(model, processor, chat_prompt, **gen_kwargs)
         content = getattr(result, "text", None) or str(result)
+        logger.info(
+            "MLX chunk %s raw (%s chars): %s",
+            chunk_index,
+            len(content),
+            content[:800].replace("\n", " | "),
+        )
+        # Persist raw model text next to the chunk for debugging empty results.
+        try:
+            debug_path = video_path.with_suffix(f".chunk{chunk_index}.txt")
+            debug_path.write_text(content, encoding="utf-8")
+        except OSError:
+            pass
         return parse_highlights_response(
             content,
             chunk_index=chunk_index,

@@ -19,7 +19,6 @@ from app.media import (
 from app.merge import merge_highlights
 from app.models import Highlight, JobStatus
 from app.molmo import FakeMolmoClient, MolmoClient, OpenAIMolmoClient
-from app.prompt_enhance import enhance_prompt
 from app.store import JobStore, store
 
 logger = logging.getLogger(__name__)
@@ -78,7 +77,7 @@ def _ensure_fake_video(job_id: str) -> Path:
 def _analyze_one(
     client: MolmoClient,
     chunk_path: Path,
-    enhanced_prompt: str,
+    user_prompt: str,
     index: int,
     chunk_start: float,
 ) -> tuple[int, list[Highlight] | None, Exception | None]:
@@ -87,7 +86,7 @@ def _analyze_one(
         try:
             highlights = client.analyze_chunk(
                 chunk_path,
-                enhanced_prompt,
+                user_prompt,
                 chunk_index=index,
                 chunk_start=chunk_start,
             )
@@ -135,7 +134,8 @@ class AnalysisWorker:
         if job is None:
             raise KeyError(job_id)
 
-        enhanced = enhance_prompt(job.prompt)
+        # Clients enhance the raw user prompt (natural timed lists + fallback pass).
+        user_prompt = job.prompt
 
         # Ingest
         fake_mode = os.getenv("MOLMO_FAKE", "").lower() in {"1", "true", "yes"}
@@ -212,7 +212,7 @@ class AnalysisWorker:
                     _analyze_one,
                     self.client,
                     chunk_path,
-                    enhanced,
+                    user_prompt,
                     index,
                     chunk_start,
                 )

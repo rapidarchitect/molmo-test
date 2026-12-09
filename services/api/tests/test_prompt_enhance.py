@@ -1,21 +1,20 @@
-from app.prompt_enhance import enhance_prompt
+from app.prompt_enhance import enhance_prompt, fallback_prompt
 
 
-def test_enhance_includes_user_intent_and_json_contract():
+def test_enhance_includes_user_intent_and_timed_format():
     out = enhance_prompt("touchdowns and interceptions")
     assert "touchdowns and interceptions" in out
-    assert "start_sec" in out
-    assert "highlights" in out
-    assert "JSON" in out or "json" in out
+    assert "[seconds]" in out or "[12s]" in out or "[8s]" in out
 
 
-def test_enhance_asks_for_concrete_visual_moments():
+def test_enhance_asks_for_visible_moments():
     out = enhance_prompt("key plays")
     lower = out.lower()
-    assert "visual" in lower or "on-screen" in lower or "visible" in lower
-    assert "empty" in lower or "[]" in out
+    assert "on-screen" in lower or "visible" in lower
+    assert "none" in lower
 
 
-def test_enhance_preserves_short_prompt_text():
-    user = "list every goal"
-    assert user in enhance_prompt(user)
+def test_fallback_is_simpler():
+    out = fallback_prompt("goals")
+    assert "goals" in out
+    assert "[seconds]" in out or "[5s]" in out

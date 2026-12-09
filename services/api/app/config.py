@@ -29,8 +29,9 @@ class Settings(BaseSettings):
     # Prebuilt 4-bit MLX checkpoint validated for Mac (8GB+); override for 8B convert
     mlx_model_id: str = "VisualInference/Molmo3-4B-MLX-4bit"
     max_duration_sec: float = 3600.0
-    chunk_sec: float = 180.0
-    chunk_overlap_sec: float = 10.0
+    # Shorter clips help 4B models notice discrete plays
+    chunk_sec: float = 90.0
+    chunk_overlap_sec: float = 8.0
     # Parallelism
     slice_workers: int = 4
     analyze_workers: int = 2
