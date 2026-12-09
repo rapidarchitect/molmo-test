@@ -147,7 +147,15 @@ class AnalysisWorker:
         # Clients enhance the raw user prompt (natural timed lists + fallback pass).
         user_prompt = job.prompt
 
-        video_path, duration, chunk_files, cache_key, cache_kind, youtube_id = self._ingest(
+        (
+            video_path,
+            duration,
+            chunk_files,
+            cache_key,
+            cache_kind,
+            youtube_id,
+            from_full_cache,
+        ) = self._ingest(
             job_id=job_id,
             job=job,
             upload_path=upload_path,
@@ -225,7 +233,7 @@ class AnalysisWorker:
         )
 
         # Persist media for the next run with the same video + chunk settings.
-        if cache_enabled() and cache_key and cache_kind and chunk_files:
+        if cache_enabled() and cache_key and cache_kind and chunk_files and not from_full_cache:
             try:
                 save_cached_media(
                     cache_key,
@@ -271,7 +279,7 @@ class AnalysisWorker:
                 message=f"Creating chunks ({settings.slice_workers} workers)",
             )
             chunk_files = slice_video(video_path, job_id, duration)
-            return video_path, duration, chunk_files, None, None, youtube_id
+            return video_path, duration, chunk_files, None, None, youtube_id, False
 
         if job.source == "youtube":
             assert job.youtubeUrl
@@ -316,6 +324,7 @@ class AnalysisWorker:
                 cache_key,
                 cache_kind,
                 youtube_id,
+                True,
             )
 
         if cached and cached.hit == "source":
@@ -370,7 +379,7 @@ class AnalysisWorker:
             message=f"Creating chunks ({settings.slice_workers} workers)",
         )
         chunk_files = slice_video(video_path, job_id, duration)
-        return video_path, duration, chunk_files, cache_key, cache_kind, youtube_id
+        return video_path, duration, chunk_files, cache_key, cache_kind, youtube_id, False
 
 
 worker = AnalysisWorker()

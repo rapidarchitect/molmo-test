@@ -28,6 +28,7 @@ Optional heavier models (more RAM): convert `allenai/Molmo3-8B` with `mlx_vlm co
   - `MOLMO_BACKEND=mlx` — Apple Silicon via `mlx-vlm` (default on Darwin arm64)
   - `MOLMO_BACKEND=vllm` — NVIDIA via Ai2 `molmo3-vllm` / vLLM-Omni
   - `MOLMO_BACKEND=fake` / `MOLMO_FAKE=1` — synthetic clip + fixture answers
+- Design notes: [`docs/superpowers/specs/2026-12-09-molmo-video-highlights-design.md`](docs/superpowers/specs/2026-12-09-molmo-video-highlights-design.md)
 
 ## CUDA / vLLM (optional)
 
@@ -63,25 +64,44 @@ pip install -e ".[dev]"
 MOLMO_FAKE=1 pytest -q
 ```
 
+## Media cache
+
+Repeat runs of the **same YouTube video** (or identical upload bytes) skip download and chunking when `MEDIA_CACHE=1` (default).
+
+| | |
+| --- | --- |
+| Location | `data/media/cache/yt_<id>/` or `…/upload_<hash>/` |
+| Full hit | Progress: **Cache hit — skipped download + slice** |
+| Settings change | `CHUNK_SEC` / overlap / `YT_MAX_HEIGHT` → keep source, re-slice |
+| Disable | `MEDIA_CACHE=0` |
+| Clear | `rm -rf data/media/cache` |
+
+Prior job folders are promoted into the cache on first lookup for a YouTube id, so you usually do not re-download after upgrading.
+
+## Analysis behavior
+
+- User prompts are expanded into timed-list instructions (`[12s] Title — summary`)
+- Empty chunk → simpler fallback prompt
+- Parser accepts timed lines **or** JSON
+- Raw Molmo text is logged and saved as `data/media/<job>/chunks/*.chunkN.txt`
+
 ## Performance knobs
 
 | Env | Default | Purpose |
 | --- | --- | --- |
-| `MEDIA_CACHE` | 1 | Reuse download + chunks for the same YouTube ID / upload hash |
+| `MEDIA_CACHE` | 1 | Reuse download + chunks across jobs |
 | `SLICE_WORKERS` | 4 | Parallel ffmpeg chunk cuts |
 | `ANALYZE_WORKERS` | 2 | Parallel chunk analysis (MLX still serializes GPU generate) |
 | `YT_CONCURRENT_FRAGMENTS` | 8 | Parallel YouTube fragment download |
 | `YT_MAX_HEIGHT` | 720 | Cap download resolution for speed |
 | `CHUNK_SEC` | 90 | Clip length sent to Molmo |
+| `CHUNK_OVERLAP_SEC` | 8 | Overlap between clips |
 
-Cached media lives under `data/media/cache/` (keyed `yt_<id>` or `upload_<hash>`). Changing `CHUNK_SEC` / overlap keeps the source and re-slices. Progress will say **Cache hit — skipped download + slice**.
-
-User prompts are expanded into timed-list Molmo instructions before analysis.
+Copy `.env.example` or use `.env.local-mlx` from the Mac installer.
 
 ## Limits (v1)
 
 - Max duration ~60 minutes (chunked ~90s by default)
 - Local single-user; no auth
-- Structured JSON highlights (not grounding overlays)
+- Timed-list / JSON highlights (not Molmo grounding overlays)
 - MLX path defaults to Molmo3-4B 4-bit (Mac-friendly); 8B MLX is optional
-

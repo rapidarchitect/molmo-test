@@ -3,8 +3,8 @@ from __future__ import annotations
 
 def plan_chunks(
     duration_sec: float,
-    chunk_sec: float = 180.0,
-    overlap_sec: float = 10.0,
+    chunk_sec: float = 90.0,
+    overlap_sec: float = 8.0,
 ) -> list[tuple[float, float]]:
     """Return inclusive-start exclusive-ish end ranges covering the video."""
     if duration_sec <= 0:
