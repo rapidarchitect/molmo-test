@@ -118,3 +118,42 @@ def test_upload_job(api_env):
     assert body["source"] == "upload"
     assert body["status"] == JobStatus.complete.value
     assert body["highlights"]
+
+
+def test_second_youtube_job_reuses_media_cache(api_env, monkeypatch):
+    client = api_env
+    # Exercise real ingest/cache path (client is still FakeMolmoClient).
+    monkeypatch.setenv("MOLMO_FAKE", "0")
+    monkeypatch.setenv("MEDIA_CACHE", "1")
+    downloads: list[str] = []
+    slices: list[str] = []
+
+    original_download = worker_module.download_youtube
+    original_slice = worker_module.slice_video
+
+    def counting_download(url: str, job_id: str):
+        downloads.append(job_id)
+        return original_download(url, job_id)
+
+    def counting_slice(video_path: Path, job_id: str, duration_sec: float):
+        slices.append(job_id)
+        return original_slice(video_path, job_id, duration_sec)
+
+    monkeypatch.setattr(worker_module, "download_youtube", counting_download)
+    monkeypatch.setattr(worker_module, "slice_video", counting_slice)
+
+    payload = {
+        "prompt": "List scoring plays",
+        "youtubeUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    }
+    first = client.post("/jobs", json=payload)
+    assert first.status_code == 200
+    second = client.post("/jobs", json={**payload, "prompt": "Find turnovers"})
+    assert second.status_code == 200
+    second_id = second.json()["id"]
+    body = client.get(f"/jobs/{second_id}").json()
+    assert body["status"] == JobStatus.complete.value
+    assert body["highlights"]
+    # First job downloads+slices; second job must reuse cache.
+    assert downloads == [first.json()["id"]]
+    assert slices == [first.json()["id"]]

@@ -67,16 +67,20 @@ MOLMO_FAKE=1 pytest -q
 
 | Env | Default | Purpose |
 | --- | --- | --- |
+| `MEDIA_CACHE` | 1 | Reuse download + chunks for the same YouTube ID / upload hash |
 | `SLICE_WORKERS` | 4 | Parallel ffmpeg chunk cuts |
 | `ANALYZE_WORKERS` | 2 | Parallel chunk analysis (MLX still serializes GPU generate) |
 | `YT_CONCURRENT_FRAGMENTS` | 8 | Parallel YouTube fragment download |
 | `YT_MAX_HEIGHT` | 720 | Cap download resolution for speed |
+| `CHUNK_SEC` | 90 | Clip length sent to Molmo |
 
-User prompts are automatically expanded into a stronger Molmo instruction before analysis.
+Cached media lives under `data/media/cache/` (keyed `yt_<id>` or `upload_<hash>`). Changing `CHUNK_SEC` / overlap keeps the source and re-slices. Progress will say **Cache hit — skipped download + slice**.
+
+User prompts are expanded into timed-list Molmo instructions before analysis.
 
 ## Limits (v1)
 
-- Max duration ~60 minutes (chunked ~3 minutes)
+- Max duration ~60 minutes (chunked ~90s by default)
 - Local single-user; no auth
 - Structured JSON highlights (not grounding overlays)
 - MLX path defaults to Molmo3-4B 4-bit (Mac-friendly); 8B MLX is optional

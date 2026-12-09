@@ -16,10 +16,20 @@ from app.media import (
     save_upload,
     slice_video,
 )
+from app.media_cache import (
+    cache_enabled,
+    lookup_cached_media,
+    materialize_into_job,
+    promote_youtube_from_prior_jobs,
+    save_cached_media,
+    upload_cache_key,
+    youtube_cache_key,
+)
 from app.merge import merge_highlights
 from app.models import Highlight, JobStatus
 from app.molmo import FakeMolmoClient, MolmoClient, OpenAIMolmoClient
 from app.store import JobStore, store
+from app.youtube import extract_youtube_id
 
 logger = logging.getLogger(__name__)
 
@@ -137,55 +147,13 @@ class AnalysisWorker:
         # Clients enhance the raw user prompt (natural timed lists + fallback pass).
         user_prompt = job.prompt
 
-        # Ingest
-        fake_mode = os.getenv("MOLMO_FAKE", "").lower() in {"1", "true", "yes"}
-        if fake_mode:
-            self.store.patch(
-                job_id,
-                status=JobStatus.downloading if job.source == "youtube" else JobStatus.uploading,
-                percent=5,
-                message="Preparing fake media (MOLMO_FAKE=1)",
-            )
-            video_path = _ensure_fake_video(job_id)
-            if upload_path is not None:
-                upload_path.unlink(missing_ok=True)
-        elif job.source == "youtube":
-            self.store.patch(
-                job_id,
-                status=JobStatus.downloading,
-                percent=5,
-                message="Downloading YouTube video (concurrent fragments)",
-            )
-            assert job.youtubeUrl
-            video_path = download_youtube(job.youtubeUrl, job_id)
-        else:
-            self.store.patch(
-                job_id,
-                status=JobStatus.uploading,
-                percent=5,
-                message="Saving uploaded video",
-            )
-            if upload_path is None:
-                raise MediaError("Upload path missing")
-            video_path = save_upload(upload_path, job_id, upload_name or "upload.mp4")
-
-        self.store.patch(job_id, videoPath=str(video_path), percent=15, message="Probing duration")
-
-        duration = probe_duration(video_path)
-        if duration > settings.max_duration_sec:
-            raise MediaError(
-                f"Video is {duration:.0f}s; max allowed is {settings.max_duration_sec:.0f}s"
-            )
-        self.store.patch(job_id, durationSec=duration, percent=20, message="Slicing video")
-
-        # Slice (parallel ffmpeg)
-        self.store.patch(
-            job_id,
-            status=JobStatus.slicing,
-            percent=25,
-            message=f"Creating chunks ({settings.slice_workers} workers)",
+        video_path, duration, chunk_files, cache_key, cache_kind, youtube_id = self._ingest(
+            job_id=job_id,
+            job=job,
+            upload_path=upload_path,
+            upload_name=upload_name,
         )
-        chunk_files = slice_video(video_path, job_id, duration)
+
         chunk_total = len(chunk_files)
         self.store.patch(
             job_id,
@@ -255,6 +223,154 @@ class AnalysisWorker:
             partial=failed_chunks > 0,
             error=None,
         )
+
+        # Persist media for the next run with the same video + chunk settings.
+        if cache_enabled() and cache_key and cache_kind and chunk_files:
+            try:
+                save_cached_media(
+                    cache_key,
+                    kind=cache_kind,
+                    source_path=video_path,
+                    duration_sec=duration,
+                    chunks=chunk_files,
+                    youtube_id=youtube_id,
+                )
+            except OSError as exc:
+                logger.warning("Could not write media cache %s: %s", cache_key, exc)
+
+    def _ingest(
+        self,
+        *,
+        job_id: str,
+        job,
+        upload_path: Path | None,
+        upload_name: str | None,
+    ):
+        fake_mode = os.getenv("MOLMO_FAKE", "").lower() in {"1", "true", "yes"}
+        cache_key: str | None = None
+        cache_kind = None
+        youtube_id = job.youtubeId
+        chunk_files: list[tuple[float, Path]] = []
+
+        if fake_mode:
+            self.store.patch(
+                job_id,
+                status=JobStatus.downloading if job.source == "youtube" else JobStatus.uploading,
+                percent=5,
+                message="Preparing fake media (MOLMO_FAKE=1)",
+            )
+            video_path = _ensure_fake_video(job_id)
+            if upload_path is not None:
+                upload_path.unlink(missing_ok=True)
+            duration = probe_duration(video_path)
+            self.store.patch(job_id, videoPath=str(video_path), durationSec=duration, percent=20)
+            self.store.patch(
+                job_id,
+                status=JobStatus.slicing,
+                percent=25,
+                message=f"Creating chunks ({settings.slice_workers} workers)",
+            )
+            chunk_files = slice_video(video_path, job_id, duration)
+            return video_path, duration, chunk_files, None, None, youtube_id
+
+        if job.source == "youtube":
+            assert job.youtubeUrl
+            cache_key = youtube_cache_key(job.youtubeUrl) if cache_enabled() else None
+            youtube_id = youtube_id or extract_youtube_id(job.youtubeUrl)
+            cache_kind = "youtube"
+        else:
+            if upload_path is None:
+                raise MediaError("Upload path missing")
+            cache_key = upload_cache_key(upload_path) if cache_enabled() else None
+            cache_kind = "upload"
+
+        cached = lookup_cached_media(cache_key) if cache_key else None
+        if cached is None and cache_kind == "youtube" and youtube_id and cache_enabled():
+            cached = promote_youtube_from_prior_jobs(youtube_id)
+        if cached and cached.hit == "full":
+            self.store.patch(
+                job_id,
+                status=JobStatus.slicing,
+                percent=20,
+                message=f"Using cached media ({cached.key})",
+            )
+            materialized = materialize_into_job(job_id, cached)
+            if materialized.duration_sec > settings.max_duration_sec:
+                raise MediaError(
+                    f"Video is {materialized.duration_sec:.0f}s; "
+                    f"max allowed is {settings.max_duration_sec:.0f}s"
+                )
+            if upload_path is not None:
+                upload_path.unlink(missing_ok=True)
+            self.store.patch(
+                job_id,
+                videoPath=str(materialized.source_path),
+                durationSec=materialized.duration_sec,
+                percent=28,
+                message=f"Cache hit — skipped download + slice ({len(materialized.chunks)} chunks)",
+            )
+            return (
+                materialized.source_path,
+                materialized.duration_sec,
+                materialized.chunks,
+                cache_key,
+                cache_kind,
+                youtube_id,
+            )
+
+        if cached and cached.hit == "source":
+            self.store.patch(
+                job_id,
+                status=JobStatus.downloading if job.source == "youtube" else JobStatus.uploading,
+                percent=10,
+                message=f"Reusing cached source ({cached.key})",
+            )
+            materialized = materialize_into_job(job_id, cached)
+            video_path = materialized.source_path
+            duration = materialized.duration_sec
+            if upload_path is not None:
+                upload_path.unlink(missing_ok=True)
+        elif job.source == "youtube":
+            self.store.patch(
+                job_id,
+                status=JobStatus.downloading,
+                percent=5,
+                message="Downloading YouTube video (concurrent fragments)",
+            )
+            video_path = download_youtube(job.youtubeUrl, job_id)
+            duration = probe_duration(video_path)
+        else:
+            self.store.patch(
+                job_id,
+                status=JobStatus.uploading,
+                percent=5,
+                message="Saving uploaded video",
+            )
+            video_path = save_upload(upload_path, job_id, upload_name or "upload.mp4")
+            if upload_path is not None:
+                upload_path.unlink(missing_ok=True)
+            duration = probe_duration(video_path)
+
+        if duration > settings.max_duration_sec:
+            raise MediaError(
+                f"Video is {duration:.0f}s; max allowed is {settings.max_duration_sec:.0f}s"
+            )
+
+        self.store.patch(
+            job_id,
+            videoPath=str(video_path),
+            durationSec=duration,
+            percent=20,
+            message="Slicing video",
+        )
+        self.store.patch(
+            job_id,
+            status=JobStatus.slicing,
+            percent=25,
+            message=f"Creating chunks ({settings.slice_workers} workers)",
+        )
+        chunk_files = slice_video(video_path, job_id, duration)
+        return video_path, duration, chunk_files, cache_key, cache_kind, youtube_id
 
 
 worker = AnalysisWorker()
