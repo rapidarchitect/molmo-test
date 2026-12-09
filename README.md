@@ -14,15 +14,24 @@ Analyze a YouTube URL or uploaded video with **Molmo3-8B** (via local vLLM-Omni)
 - Python 3.11+
 - `ffmpeg` / `ffprobe`
 - `yt-dlp` (on `PATH`)
-- NVIDIA GPU with enough VRAM for Molmo3-8B (~24GB+ recommended; use `allenai/Molmo3-4B` if tighter)
-- [allenai/molmo3-vllm](https://github.com/allenai/molmo3-vllm) installed into your GPU Python env
+- **NVIDIA GPU** with enough VRAM for Molmo3-8B (~24GB+ recommended; use `allenai/Molmo3-4B` if tighter)
+
+## Install real Molmo3 (vLLM)
+
+```bash
+./scripts/install-molmo.sh
+# Optional lighter weights:
+# MOLMO_HF_ID=allenai/Molmo3-4B ./scripts/install-molmo.sh
+```
+
+This creates `.venv-molmo`, installs Ai2 [`molmo3-vllm`](https://github.com/allenai/molmo3-vllm) + `vllm-omni==0.26.0`, and downloads weights into `.cache/huggingface` (~33GB for 8B).
 
 ## Quick start (dev)
 
 ```bash
 cp .env.example .env
 
-# Terminal 1 — model server (real GPU machine)
+# Terminal 1 — model server (requires CUDA GPU)
 ./scripts/start-vllm.sh
 
 # Terminal 2 — API
@@ -40,6 +49,7 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
 ### Fall back to Molmo3-4B
 
 ```bash
+MOLMO_HF_ID=allenai/Molmo3-4B ./scripts/install-molmo.sh
 MOLMO_HF_ID=allenai/Molmo3-4B ./scripts/start-vllm.sh
 ```
 

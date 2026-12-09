@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 .venv/
+.venv-molmo/
 venv/
 __pycache__/
 *.py[cod]
@@ -11,6 +12,10 @@ __pycache__/
 out/
 dist/
 *.egg-info/
+
+# Local Molmo / Hugging Face cache (large)
+.cache/
+third_party/
 
 # Env & secrets
 .env
