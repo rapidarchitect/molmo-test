@@ -50,7 +50,9 @@ def to_response(job: JobRecord) -> JobResponse:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "model": settings.molmo_hf_id}
+    backend = settings.molmo_backend
+    model = settings.mlx_model_id if backend == "mlx" else settings.molmo_hf_id
+    return {"ok": True, "backend": backend, "model": model}
 
 
 @app.post("/jobs", response_model=JobResponse)

@@ -26,7 +26,16 @@ logger = logging.getLogger(__name__)
 def build_default_client() -> MolmoClient:
     if os.getenv("MOLMO_FAKE", "").lower() in {"1", "true", "yes"}:
         return FakeMolmoClient()
-    return OpenAIMolmoClient()
+    backend = (os.getenv("MOLMO_BACKEND") or settings.molmo_backend).lower()
+    if backend == "fake":
+        return FakeMolmoClient()
+    if backend == "mlx":
+        from app.mlx_client import MlxMolmoClient
+
+        return MlxMolmoClient()
+    if backend == "vllm":
+        return OpenAIMolmoClient()
+    raise RuntimeError(f"Unknown MOLMO_BACKEND={backend!r} (expected mlx|vllm|fake)")
 
 
 def _ensure_fake_video(job_id: str) -> Path:
